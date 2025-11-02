@@ -10,7 +10,7 @@ class VideoProcessor:
     @staticmethod
     def extract_audio(video_path: str, output_path: str) -> str:
         """
-        Extract audio from video file
+        Extract audio from video file with maximum error tolerance
 
         Args:
             video_path: Path to input video file
@@ -19,18 +19,111 @@ class VideoProcessor:
         Returns:
             Path to extracted audio file
         """
-        try:
-            (
-                ffmpeg
-                .input(video_path)
-                .output(output_path, acodec='libmp3lame', ar='16000', ac=1)
-                .overwrite_output()
-                .run(capture_stdout=True, capture_stderr=True)
-            )
-            return output_path
-        except ffmpeg.Error as e:
-            print(f"FFmpeg error: {e.stderr.decode()}")
-            raise Exception(f"Failed to extract audio: {e.stderr.decode()}")
+        import subprocess
+
+        # Try multiple extraction strategies
+        strategies = [
+            # Strategy 1: Standard clean extraction
+            {
+                'name': 'Standard',
+                'cmd': [
+                    'ffmpeg', '-i', video_path,
+                    '-vn',  # No video
+                    '-acodec', 'libmp3lame',
+                    '-ar', '16000',
+                    '-ac', '1',
+                    '-y',  # Overwrite
+                    output_path
+                ]
+            },
+            # Strategy 2: Ignore errors, force first audio stream
+            {
+                'name': 'Error-tolerant',
+                'cmd': [
+                    'ffmpeg', '-err_detect', 'ignore_err',
+                    '-i', video_path,
+                    '-map', '0:a:0',  # First audio stream
+                    '-vn',
+                    '-acodec', 'libmp3lame',
+                    '-ar', '16000',
+                    '-ac', '1',
+                    '-y',
+                    output_path
+                ]
+            },
+            # Strategy 3: Maximum error suppression
+            {
+                'name': 'Aggressive',
+                'cmd': [
+                    'ffmpeg',
+                    '-fflags', '+genpts+igndts+discardcorrupt',
+                    '-err_detect', 'ignore_err',
+                    '-i', video_path,
+                    '-map', '0:a?',  # Optional audio
+                    '-vn',
+                    '-acodec', 'libmp3lame',
+                    '-ar', '16000',
+                    '-ac', '1',
+                    '-loglevel', 'fatal',  # Only fatal errors
+                    '-max_error_rate', '1.0',  # Allow 100% errors
+                    '-y',
+                    output_path
+                ]
+            },
+            # Strategy 4: Nuclear option - decode and re-encode ignoring all errors
+            {
+                'name': 'Nuclear',
+                'cmd': [
+                    'ffmpeg',
+                    '-fflags', '+genpts+igndts+discardcorrupt',
+                    '-err_detect', 'ignore_err',
+                    '-i', video_path,
+                    '-af', 'aresample=async=1',  # Async audio resample
+                    '-vn',
+                    '-acodec', 'libmp3lame',
+                    '-ar', '16000',
+                    '-ac', '1',
+                    '-loglevel', 'panic',  # Suppress all output
+                    '-max_error_rate', '1.0',
+                    '-y',
+                    output_path
+                ]
+            }
+        ]
+
+        for strategy in strategies:
+            try:
+                print(f"Trying {strategy['name']} audio extraction...")
+                result = subprocess.run(
+                    strategy['cmd'],
+                    capture_output=True,
+                    text=False,
+                    timeout=300  # 5 minute timeout
+                )
+
+                # Check if output file was created and has content
+                if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+                    print(f"✓ Audio extracted successfully with {strategy['name']} strategy")
+                    return output_path
+                else:
+                    print(f"✗ {strategy['name']} strategy produced no output")
+
+            except subprocess.TimeoutExpired:
+                print(f"✗ {strategy['name']} strategy timed out")
+                continue
+            except Exception as e:
+                print(f"✗ {strategy['name']} strategy failed: {str(e)}")
+                continue
+
+        # All strategies failed
+        raise Exception(
+            "Failed to extract audio from video after trying all methods. "
+            "The video file may be corrupted or use an unsupported codec. "
+            "Please try:\n"
+            "1. Re-encoding the video with Handbrake or FFmpeg\n"
+            "2. Using a different video file\n"
+            "3. Checking that the video has a valid audio track"
+        )
 
     @staticmethod
     def get_video_duration(video_path: str) -> float:
@@ -48,10 +141,11 @@ class VideoProcessor:
         output_path: str,
         start_time: float,
         end_time: float,
-        subtitle_path: str = None
+        subtitle_path: str = None,
+        mobile_format: bool = True
     ) -> str:
         """
-        Extract a clip from video with optional subtitles
+        Extract a clip from video with optional subtitles and mobile formatting
 
         Args:
             video_path: Path to source video
@@ -59,6 +153,7 @@ class VideoProcessor:
             start_time: Start time in seconds
             end_time: End time in seconds
             subtitle_path: Path to SRT subtitle file (optional)
+            mobile_format: If True, crop to 9:16 portrait (1080x1920) for mobile
 
         Returns:
             Path to generated clip
@@ -69,33 +164,67 @@ class VideoProcessor:
             # Base input
             input_video = ffmpeg.input(video_path, ss=start_time, t=duration)
 
-            # If subtitles provided, overlay them
+            # Get video info for smart cropping
+            probe = ffmpeg.probe(video_path)
+            video_info = next(s for s in probe['streams'] if s['codec_type'] == 'video')
+            width = int(video_info['width'])
+            height = int(video_info['height'])
+
+            # Process video stream
+            video = input_video.video
+
+            # Apply mobile crop if requested (9:16 portrait)
+            if mobile_format:
+                # Target aspect ratio: 9:16 (portrait for mobile)
+                target_aspect = 9 / 16  # 0.5625
+                source_aspect = width / height
+
+                # Calculate crop dimensions to get 9:16 aspect ratio
+                # We want to keep the full height and crop the width
+                if source_aspect > target_aspect:
+                    # Video is wider than 9:16, crop width
+                    crop_width = int(height * target_aspect)
+                    crop_height = height
+                    # Center the crop horizontally (where people usually are)
+                    x_offset = (width - crop_width) // 2
+                    y_offset = 0
+                else:
+                    # Video is taller than 9:16, crop height
+                    crop_width = width
+                    crop_height = int(width / target_aspect)
+                    x_offset = 0
+                    # Crop from top (where people's faces usually are)
+                    y_offset = 0
+
+                # Apply crop filter centered on people
+                video = video.filter('crop', crop_width, crop_height, x_offset, y_offset)
+
+                # Scale to standard mobile resolution (1080x1920)
+                video = video.filter('scale', 1080, 1920)
+
+            # Apply subtitles if provided
             if subtitle_path and os.path.exists(subtitle_path):
-                # Create filter for yellow subtitles with styling
-                video = input_video.video.filter(
+                # Create filter for yellow subtitles with modern styling
+                # BorderStyle=1 means outline only (no background box)
+                # PrimaryColour in ASS format: &HAABBGGRR (hex, reversed RGB)
+                # Yellow = &H00FFFF (FF FF 00 in BGR), Black outline = &H000000
+                video = video.filter(
                     'subtitles',
                     subtitle_path,
-                    force_style='FontSize=24,PrimaryColour=&H00FFFF,OutlineColour=&H000000,BorderStyle=3,Outline=2,Shadow=1,MarginV=20,Alignment=2'
+                    force_style='FontName=Arial Bold,FontSize=28,PrimaryColour=&H00FFFF,OutlineColour=&H000000,BackColour=&H80000000,BorderStyle=1,Outline=3,Shadow=2,Bold=1,MarginV=40,Alignment=2'
                 )
-                audio = input_video.audio
 
-                output = ffmpeg.output(
-                    video,
-                    audio,
-                    output_path,
-                    vcodec='libx264',
-                    acodec='aac',
-                    **{'b:v': '2M', 'b:a': '128k'}
-                )
-            else:
-                # No subtitles, just extract clip
-                output = ffmpeg.output(
-                    input_video,
-                    output_path,
-                    vcodec='libx264',
-                    acodec='aac',
-                    **{'b:v': '2M', 'b:a': '128k'}
-                )
+            audio = input_video.audio
+
+            # Output with high quality settings
+            output = ffmpeg.output(
+                video,
+                audio,
+                output_path,
+                vcodec='libx264',
+                acodec='aac',
+                **{'b:v': '3M', 'b:a': '192k', 'preset': 'medium'}
+            )
 
             output.overwrite_output().run(capture_stdout=True, capture_stderr=True)
             return output_path

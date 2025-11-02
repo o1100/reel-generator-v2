@@ -39,9 +39,9 @@ class TranscriptionService:
             if hasattr(transcript, 'segments') and transcript.segments:
                 for segment in transcript.segments:
                     result["segments"].append({
-                        "start": segment.get('start', 0),
-                        "end": segment.get('end', 0),
-                        "text": segment.get('text', '')
+                        "start": segment.start,
+                        "end": segment.end,
+                        "text": segment.text
                     })
 
             return result

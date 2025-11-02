@@ -24,14 +24,19 @@ A full-stack application that automatically transforms long-form video podcast e
   - Analytics dashboard for clip performance
 
 ### Backend (Python API)
-- **Technology Stack**: FastAPI, FFmpeg, OpenAI/Anthropic APIs, Celery for async tasks
+- **Technology Stack**:
+  - Python 3.13+ with uv package manager
+  - FastAPI for REST API
+  - FFmpeg for video processing
+  - OpenAI Whisper & GPT-4 for AI features
+  - Celery for async tasks (future)
 - **Key Features**:
   - Video processing pipeline
   - AI-powered clip extraction
   - Subtitle generation and overlay
   - Video transcoding and optimization
   - Social media API integrations
-  - Storage management (S3/similar)
+  - Storage management (local/S3)
 
 ## Core Features
 
